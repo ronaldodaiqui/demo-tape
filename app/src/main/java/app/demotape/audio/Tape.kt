@@ -52,6 +52,7 @@ class Tape {
     private var msOut = 0.0
     private var gain = 1.0
     private var warm = false
+    private var levelScale = 1.0
 
     /** Processes [n] samples of [buf] in place, with the slider at [amount] (0..1). */
     fun process(buf: FloatArray, n: Int, amount: Float) {
@@ -69,12 +70,14 @@ class Tape {
             reset()
             return
         }
-        design(cur.toDouble())
         var sIn = 0.0
+        for (i in 0 until n) sIn += buf[i].toDouble() * buf[i]
+        // Starting fresh: know how loud the take is right away.
+        if (!warm && sIn / n > GATE) msIn = sIn / n
+        design(cur.toDouble())
         var sOut = 0.0
         for (i in 0 until n) {
             val xin = buf[i].toDouble()
-            sIn += xin * xin
             msIn += (xin * xin - msIn) * MS_A
             var y = pre.process(xin)
             // Up: the sample, then a zero (scaled by 2 to keep the level).
@@ -100,7 +103,6 @@ class Tape {
         // The make-up gain: start right away at the right level (no fade-in when a take comes
         // in), then follow slowly; hold still through silence.
         if (!warm && sIn / n > GATE) {
-            msIn = sIn / n
             msOut = sOut / n
             gain = target()
             warm = true
@@ -129,17 +131,21 @@ class Tape {
         msOut = 0.0
         gain = 1.0
         warm = false
+        levelScale = 1.0
     }
 
     private fun design(a: Double) {
-        k = 0.1 * 160.0.pow(a)
-        bias = 0.2 * a * a
+        // Drive is set against how loud the take is (its level over the last second or two),
+        // so a quiet phone recording gets as much tape as a loud one at the same setting.
+        if (msIn > GATE) levelScale = (LEVEL_REF / kotlin.math.sqrt(msIn)).pow(0.8).coerceIn(0.5, 10.0)
+        k = 0.3 * 1000.0.pow(a) * levelScale
+        bias = 0.3 * a * a
         biasOut = tanh(bias)
         comp = REF / tanh(k * REF)
-        val emph = 5 * a
+        val emph = 8 * a
         pre.highShelf(3000.0, emph)
         post.highShelf(3000.0, -emph)
-        bump.peak(90.0, 0.9, 1.5 * a)
+        bump.peak(90.0, 0.9, 2.5 * a)
         lpG = 1 - exp(-2 * PI * (20000 - 8000 * a) / SR)
     }
 
@@ -190,6 +196,7 @@ class Tape {
         val MS_A = 1 - exp(-1.0 / (SR * 1.5)) // level match follows over about a second and a half
         val G_A = 1 - exp(-1.0 / (SR * 0.3))
         const val GATE = 1e-7 // about -70 dBFS: quieter than this is silence
+        const val LEVEL_REF = 0.1 // a take this loud (RMS, -20 dBFS) gets the drive as set
         val LN2 = ln(2.0)
 
         /** Half-band lowpass for the 2x oversampling (windowed sinc, Hamming). */
