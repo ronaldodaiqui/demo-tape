@@ -57,9 +57,14 @@ class Tape {
     fun process(buf: FloatArray, n: Int, amount: Float) {
         val target = amount.coerceIn(0f, 1f)
         if (target == 0f && cur == 0f) return
-        // Glide: at most a twentieth of the way per block (about half a second end to end).
+        // Starting fresh (a take coming in, playback starting): straight to the setting.
+        // Already running (the slider moving): glide, at most a twentieth of the way per block.
         val step = 0.05f
-        cur = if (abs(target - cur) <= step) target else cur + step * Math.signum(target - cur)
+        cur = when {
+            cur == 0f -> target
+            abs(target - cur) <= step -> target
+            else -> cur + step * Math.signum(target - cur)
+        }
         if (cur == 0f) {
             reset()
             return
