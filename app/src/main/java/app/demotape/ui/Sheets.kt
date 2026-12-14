@@ -617,7 +617,7 @@ fun ChannelSheet(
                     SheetHeader(
                         "${track + 1}", color,
                         state.name.ifBlank { "Track ${track + 1}" },
-                        if (state.name.isBlank()) "Tone & pan · tap to name" else "Track ${track + 1} · Tone & pan",
+                        if (state.name.isBlank()) "Tape, tone & pan · tap to name" else "Track ${track + 1} · Tape, tone & pan",
                     )
                 }
             }
@@ -629,12 +629,19 @@ fun ChannelSheet(
                     "Reset", color = Muted, fontSize = 14.sp,
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { onChange { it.copy(eq = app.demotape.audio.GraphicEq.FLAT, pan = 0f, trim = 0f) } }
+                        .clickable { onChange { it.copy(eq = app.demotape.audio.GraphicEq.FLAT, pan = 0f, trim = 0f, tape = 0f) } }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
         }
         Spacer(Modifier.height(4.dp))
+        // Tape comes first, like the sound: onto tape, then the tone controls.
+        BipolarSlider(
+            state.tape, { v -> onChange { it.copy(tape = v) } }, color, "Tape",
+            if (state.tape == 0f) "Off" else "${(state.tape * 100).roundToInt()}%",
+            fromLeft = true,
+        )
+        Spacer(Modifier.height(12.dp))
         EqPanel(state.eq, color, onChange = { g -> onChange { it.copy(eq = g) } })
         Spacer(Modifier.height(14.dp))
         BipolarSlider(state.trim / 18f, { v -> onChange { it.copy(trim = v * 18f) } }, color, "Trim", db(state.trim))

@@ -90,6 +90,7 @@ class SongSource(@Volatile var song: Song, private val audio: ClipAudio) : Sourc
 
     private var tb = FloatArray(BLOCK)
     private val eqs = Array(TRACKS) { GraphicEq() }
+    private val tapes = Array(TRACKS) { Tape() }
     private val drums = Drums.Player()
 
     // The song as of the start of the block being played, so a change arriving mid-block
@@ -142,6 +143,7 @@ class SongSource(@Volatile var song: Song, private val audio: ClipAudio) : Sourc
             curR[t] = tR
             if (tL == 0f && tR == 0f && sL == 0f && sR == 0f) {
                 eqs[t].reset()
+                tapes[t].reset()
                 continue
             }
             var any = false
@@ -173,8 +175,11 @@ class SongSource(@Volatile var song: Song, private val audio: ClipAudio) : Sourc
             }
             if (!any) {
                 eqs[t].reset()
+                tapes[t].reset()
                 continue
             }
+            // Onto tape first, then the tone controls.
+            tapes[t].process(tb, n, ts.tape)
             eqs[t].process(tb, n, ts.eq)
             val dL = (tL - sL) * inv
             val dR = (tR - sR) * inv

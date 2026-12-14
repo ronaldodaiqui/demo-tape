@@ -485,6 +485,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 x.solo != y.solo -> "solo"
                 x.name != y.name -> "name"
                 x.pan != y.pan -> "pan"
+                x.tape != y.tape -> "tape"
                 x.trim != y.trim -> "trim level"
                 else -> "tone"
             }

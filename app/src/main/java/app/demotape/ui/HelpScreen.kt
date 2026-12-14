@@ -129,7 +129,7 @@ private val topics = listOf(
         "Mixing", TrackColors[3], icon = Icons.Filled.Tune, tips = listOf(
             "Faders." to "Drag a track's fader to set its volume. Double-tap to reset it.",
             "M and S." to "M mutes a track. S solos it (you hear only soloed tracks).",
-            "Tone & pan." to "The slider button under each track opens a 6-band EQ (drag a band up or down; double-tap to flatten it), with Trim and Pan sliders underneath. The button lights up when anything is changed. Tap the track's name at the top of that panel to name it.",
+            "Tone & pan." to "The slider button under each track opens a 6-band EQ (drag a band up or down; double-tap to flatten it), with Trim and Pan sliders underneath. The button lights up when anything is changed. Tap the track's name at the top of that panel to name it. Tape, at the top of the same panel, runs the track through tape: a little warms and rounds it off, all the way is a blown-out deck. Turning it up changes the sound more than the volume.",
             "Bounce." to "⋮ → Bounce… mixes everything you hear (and the drums, if you like) onto one track, to free up the others. The tracks that went in are cleared, and undo brings them back.",
         )
     ),

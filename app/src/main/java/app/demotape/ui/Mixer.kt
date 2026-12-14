@@ -193,6 +193,8 @@ fun BipolarSlider(
     label: String,
     valueText: String,
     modifier: Modifier = Modifier,
+    /** 0..1 from the left (an amount, like Tape) instead of -1..1 from the middle. */
+    fromLeft: Boolean = false,
 ) {
     val cb by rememberUpdatedState(onChange)
     Column(modifier.fillMaxWidth()) {
@@ -209,6 +211,10 @@ fun BipolarSlider(
                 .pointerInput(Unit) {
                     val pad = 12.dp.toPx()
                     fun at(x: Float): Float {
+                        if (fromLeft) {
+                            val v = ((x - pad) / (size.width - pad * 2)).coerceIn(0f, 1f)
+                            return if (v < 0.02f) 0f else v
+                        }
                         val v = ((x - pad) / (size.width - pad * 2) * 2f - 1f).coerceIn(-1f, 1f)
                         return if (kotlin.math.abs(v) < 0.04f) 0f else v
                     }
@@ -224,10 +230,10 @@ fun BipolarSlider(
             val cy = size.height / 2
             val slot = 4.dp.toPx()
             val w = size.width - pad * 2
-            val cx = pad + w / 2
+            val cx = if (fromLeft) pad else pad + w / 2
             drawRoundRect(Surface2, Offset(pad, cy - slot / 2), Size(w, slot), CornerRadius(slot / 2))
             drawLine(Faint, Offset(cx, cy - 7.dp.toPx()), Offset(cx, cy + 7.dp.toPx()), 1.5.dp.toPx())
-            val x = cx + value.coerceIn(-1f, 1f) * w / 2
+            val x = if (fromLeft) pad + value.coerceIn(0f, 1f) * w else cx + value.coerceIn(-1f, 1f) * w / 2
             if (value != 0f) {
                 drawRoundRect(
                     color.copy(alpha = 0.45f), Offset(minOf(x, cx), cy - slot / 2), Size(kotlin.math.abs(x - cx), slot),

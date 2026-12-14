@@ -71,8 +71,10 @@ data class TrackState(
     /** Short label, like "Vocal" or "Gtr 2". */
     val name: String = "",
     val solo: Boolean = false,
+    /** Tape saturation, 0 (off) to 1 (driven hard). See [app.demotape.audio.Tape]. */
+    val tape: Float = 0f,
 ) {
-    val toneOrPan: Boolean get() = eq.any { it != 0f } || pan != 0f || trim != 0f
+    val toneOrPan: Boolean get() = eq.any { it != 0f } || pan != 0f || trim != 0f || tape != 0f
 }
 
 /** A named spot in the song, like "Verse" or "Chorus". Stays put in time, like takes. */
@@ -287,6 +289,7 @@ class SongRepository(private val root: File) {
                     JSONObject().put("volume", t.volume.toDouble()).put("muted", t.muted)
                         .put("eq", JSONArray().apply { t.eq.forEach { g -> put(g.toDouble()) } })
                         .put("pan", t.pan.toDouble())
+                        .put("tape", t.tape.toDouble())
                         .put("trim", t.trim.toDouble())
                         .put("name", t.name)
                         .put("solo", t.solo)
@@ -359,6 +362,7 @@ class SongRepository(private val root: File) {
                     t.optDouble("high", 0.0).toFloat(), t.optDouble("midFreq", 1000.0).toFloat(),
                 ),
                 pan = t.optDouble("pan", 0.0).toFloat(),
+                tape = t.optDouble("tape", 0.0).toFloat().coerceIn(0f, 1f),
                 trim = t.optDouble("trim", 0.0).toFloat(),
                 name = t.optString("name", ""),
                 solo = t.optBoolean("solo", false),
