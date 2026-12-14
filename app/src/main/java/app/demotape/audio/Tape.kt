@@ -21,8 +21,9 @@ import kotlin.math.tanh
  *  3. Playback: the emphasis comes back off, a small head bump around 90 Hz, and the top end
  *     softens a little as it's driven harder.
  *
- * The level is matched so turning it up mostly changes the sound, not the volume: quiet parts
- * stay about the same, loud ones get squashed (a few dB quieter at the very top).
+ * The level is matched so turning it up changes the sound, not the volume: a fixed make-up gain
+ * gets close, then a slow level match (over a second or two, so single notes keep their shape)
+ * brings the track back to how loud it was going in. Peaks still get squashed, like tape.
  */
 class Tape {
     private var cur = 0f // amount, gliding toward the target so moving the slider doesn't click
@@ -46,6 +47,12 @@ class Tape {
     private var downAt = 0
     private var u0 = 0.0
 
+    // Slow level match: how loud going in and coming out (mean square), and the make-up gain.
+    private var msIn = 0.0
+    private var msOut = 0.0
+    private var gain = 1.0
+    private var warm = false
+
     /** Processes [n] samples of [buf] in place, with the slider at [amount] (0..1). */
     fun process(buf: FloatArray, n: Int, amount: Float) {
         val target = amount.coerceIn(0f, 1f)
@@ -58,8 +65,13 @@ class Tape {
             return
         }
         design(cur.toDouble())
+        var sIn = 0.0
+        var sOut = 0.0
         for (i in 0 until n) {
-            var y = pre.process(buf[i].toDouble())
+            val xin = buf[i].toDouble()
+            sIn += xin * xin
+            msIn += (xin * xin - msIn) * MS_A
+            var y = pre.process(xin)
             // Up: the sample, then a zero (scaled by 2 to keep the level).
             val a = upsample(y * 2)
             val b = upsample(0.0)
@@ -76,9 +88,26 @@ class Tape {
             val d = y - dcX + 0.9987 * dcY
             dcX = y
             dcY = d
+            sOut += d * d
+            msOut += (d * d - msOut) * MS_A
             buf[i] = d.toFloat()
         }
+        // The make-up gain: start right away at the right level (no fade-in when a take comes
+        // in), then follow slowly; hold still through silence.
+        if (!warm && sIn / n > GATE) {
+            msIn = sIn / n
+            msOut = sOut / n
+            gain = target()
+            warm = true
+        }
+        val tg = if (msIn > GATE) target() else gain
+        for (i in 0 until n) {
+            gain += (tg - gain) * G_A
+            buf[i] = (buf[i] * gain).toFloat().coerceIn(-1f, 1f)
+        }
     }
+
+    private fun target(): Double = kotlin.math.sqrt((msIn + 1e-12) / (msOut + 1e-12)).coerceIn(0.25, 4.0)
 
     fun reset() {
         pre.reset()
@@ -91,6 +120,10 @@ class Tape {
         down.fill(0.0)
         u0 = 0.0
         cur = 0f
+        msIn = 0.0
+        msOut = 0.0
+        gain = 1.0
+        warm = false
     }
 
     private fun design(a: Double) {
@@ -149,6 +182,9 @@ class Tape {
     private companion object {
         const val REF = 0.13 // level (about -18 dBFS) that comes out the same at any amount
         const val TAPS = 31
+        val MS_A = 1 - exp(-1.0 / (SR * 1.5)) // level match follows over about a second and a half
+        val G_A = 1 - exp(-1.0 / (SR * 0.3))
+        const val GATE = 1e-7 // about -70 dBFS: quieter than this is silence
         val LN2 = ln(2.0)
 
         /** Half-band lowpass for the 2x oversampling (windowed sinc, Hamming). */
