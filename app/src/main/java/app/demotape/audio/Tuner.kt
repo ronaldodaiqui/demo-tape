@@ -18,7 +18,7 @@ data class TunerReading(val note: String, val octave: Int, val cents: Float, val
 
 /**
  * Chromatic tuner. Listens to the mic through [AudioEngine.tap]; a [PitchTracker] turns the
- * sound into a steady reading about 25 times a second.
+ * sound into a steady reading about 40 times a second.
  */
 class Tuner(private val engine: AudioEngine) {
     val reading = MutableStateFlow<TunerReading?>(null)
@@ -34,7 +34,7 @@ class Tuner(private val engine: AudioEngine) {
         engine.tap = { b, n -> tracker.push(b, n) }
         job = scope.launch(Dispatchers.Default) {
             while (isActive) {
-                delay(40)
+                delay(25)
                 tracker.a4 = a4
                 reading.value = tracker.update(System.currentTimeMillis())
             }
@@ -50,23 +50,28 @@ class Tuner(private val engine: AudioEngine) {
 }
 
 /**
- * Pitch detection plus everything that makes a tuner feel steady:
- *  - YIN finds the pitch. Low notes get a longer listening window (a low E needs more cycles
- *    to measure well), and the exact frequency is refined between samples.
- *  - Right after a pick or pluck the string is briefly sharp and noisy (and the room's echo
- *    blurs it), so readings during the attack are skipped and each pluck starts fresh, so
- *    the last one's readings don't drag on the new one.
- *  - As a note dies away the readings drift (it sinks into the room noise), so once it has
- *    faded well below how loud it rang, the tuner keeps showing the last good reading.
- *  - Readings are smoothed (median, then a gentle glide), and the note name only changes once
- *    the pitch is clearly closer to another note, so the needle and name don't flicker.
+ * Pitch detection plus everything that makes a tuner feel steady and exact:
+ *  - The sound is cleaned up first: rumble and handling noise under 30 Hz and hiss above
+ *    1.5 kHz are filtered out, so they can't throw the reading off.
+ *  - YIN finds the pitch, computed with FFTs (fast enough to look at long stretches of sound
+ *    many times a second). Low notes get a longer listening window (a low E needs more cycles
+ *    to measure well), down to about 30 Hz (a bass's low B), and the exact frequency is refined
+ *    between samples.
+ *  - Once a note is held steady, it listens over an even longer stretch for a finer reading.
+ *  - Right after a pick or pluck the string is briefly sharp and noisy, so readings during the
+ *    attack are skipped and each pluck starts fresh. As a note dies away into the room noise,
+ *    the last good reading is kept.
+ *  - Readings are smoothed: quick to follow while the pitch is moving (turning a peg), calm once
+ *    it settles. The note name only changes once the pitch is clearly closer to another note.
  */
 class PitchTracker {
     @Volatile
     var a4 = 440f
 
-    private val ring = ShortArray(N)
+    private val ring = FloatArray(N)
     private var written = 0L
+    private val hp = Biquad().apply { highpass(30.0, 0.7071) }
+    private val lp = Biquad().apply { lowpass(1500.0, 0.7071) }
 
     // smoothing state
     private val recent = ArrayDeque<Double>() // recent raw readings, in semitones (MIDI)
@@ -79,10 +84,14 @@ class PitchTracker {
     private var fresh = false // a new pluck: start the smoothing over
 
     private val x = FloatArray(N)
+    private val yin = Yin()
 
     @Synchronized
     fun push(b: ShortArray, n: Int) {
-        for (i in 0 until n) ring[((written + i) % N).toInt()] = b[i]
+        for (i in 0 until n) {
+            val v = lp.process(hp.process(b[i] / 32768.0))
+            ring[((written + i) % N).toInt()] = v.toFloat()
+        }
         written += n
     }
 
@@ -91,7 +100,7 @@ class PitchTracker {
         synchronized(this) {
             if (written < N) return null
             val start = written % N
-            for (i in 0 until N) x[i] = ring[((start + i) % N).toInt()] / 32768f
+            for (i in 0 until N) x[i] = ring[((start + i) % N).toInt()]
         }
         // A sudden jump in level is a new pluck: skip the attack, then start fresh.
         val rms = rms(x, N - ATTACK_WIN, ATTACK_WIN)
@@ -105,7 +114,9 @@ class PitchTracker {
         // Only while the note is still ringing well (within about 18 dB of its settled level).
         val usable = now >= attackUntil && rms > ringing * FADED
 
-        val hz = if (usable) detect(x) else null
+        // Held steady (the last few readings agree within a few cents): listen longer.
+        val steady = !fresh && recent.size >= 4 && recent.max() - recent.min() < 0.06
+        val hz = if (usable) detect(x, steady) else null
         if (hz == null) {
             if (now - lastHeard > HOLD_MS) {
                 reset()
@@ -125,7 +136,12 @@ class PitchTracker {
         recent.addLast(midi)
         while (recent.size > 5) recent.removeFirst()
         val med = recent.sorted()[recent.size / 2]
-        smooth = if (smooth.isNaN()) med else smooth + (med - smooth) * 0.5
+        // Moving (more than 5 cents from what's shown): follow quickly. Settled: glide gently.
+        smooth = when {
+            smooth.isNaN() -> med
+            abs(med - smooth) > 0.05 -> smooth + (med - smooth) * 0.6
+            else -> smooth + (med - smooth) * 0.2
+        }
 
         // Note name with a little hysteresis: switch only past 60 cents.
         val nearest = smooth.roundToInt()
@@ -137,7 +153,7 @@ class PitchTracker {
         if (smooth.isNaN() || shownNote == Int.MIN_VALUE) return null
         val cents = ((smooth - shownNote) * 100).toFloat()
         val hz = (a4 * 2.0.pow((smooth - 69) / 12)).toFloat()
-        return TunerReading(NAMES[Math.floorMod(shownNote, 12)], shownNote / 12 - 1, cents, hz)
+        return TunerReading(NAMES[Math.floorMod(shownNote, 12)], Math.floorDiv(shownNote, 12) - 1, cents, hz)
     }
 
     private fun reset() {
@@ -146,66 +162,79 @@ class PitchTracker {
         shownNote = Int.MIN_VALUE
     }
 
-    companion object {
-        /** Samples kept: enough for the long window plus the lowest note's period. */
-        const val N = 8192
-        private const val SHORT_W = 2048
-        private const val LONG_W = 4096
-        private const val TAU_MIN = SR / 1500
-        private const val TAU_MAX = SR / 40
-        private const val SILENCE = 0.006
-        private const val ATTACK_WIN = 1024
-        private const val ATTACK_MS = 220L
-        private const val FADED = 0.12
-        private const val HOLD_MS = 1200L
-        private val NAMES = arrayOf("C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B")
-
-        private fun rms(x: FloatArray, from: Int, n: Int): Double {
-            var e = 0.0
-            for (i in from until from + n) e += x[i] * x[i]
-            return sqrt(e / n)
+    /**
+     * Fundamental in Hz of the newest sound in [x], or null if there's no clear pitch.
+     * First a quick look with a short window; low notes (under about 160 Hz) are measured again
+     * with a window twice as long, and a held note with one three times as long.
+     */
+    private fun detect(x: FloatArray, steady: Boolean): Float? {
+        val first = yin.run(x, SHORT_W) ?: return null
+        val w = when {
+            steady -> FINE_W
+            first < 160f -> LONG_W
+            else -> return first
         }
+        return yin.run(x, w) ?: first
+    }
 
-        /**
-         * Fundamental in Hz of the newest sound in [x], or null if there's no clear pitch.
-         * First a quick look with a short window; notes below about 160 Hz are measured again
-         * with a window twice as long, which steadies the low strings.
-         */
-        fun detect(x: FloatArray): Float? {
-            val first = yin(x, SHORT_W) ?: return null
-            return if (first < 160f) yin(x, LONG_W) ?: first else first
-        }
+    /**
+     * YIN's difference function d(τ) = Σ (x[j] − x[j+τ])², worked out with FFTs: it's the two
+     * windows' energies minus twice their cross-correlation, and the cross-correlation is one
+     * multiply in the frequency domain. Same numbers as the direct sum, a small fraction of the work.
+     */
+    private class Yin {
+        private val bufs = HashMap<Int, Array<DoubleArray>>()
+        private val raw = DoubleArray(TAU_MAX + 2)
+        private val d = DoubleArray(TAU_MAX + 2)
 
-        /** YIN on the newest [w] samples (plus room for the longest period before them). */
-        private fun yin(x: FloatArray, w: Int): Float? {
-            val start = x.size - w - TAU_MAX - 2
+        fun run(x: FloatArray, w: Int): Float? {
+            val len = w + TAU_MAX + 2
+            val start = x.size - len
             if (start < 0) return null
             if (rms(x, x.size - w, w) < SILENCE) return null
-
-            val raw = FloatArray(TAU_MAX + 2)
-            for (tau in 1..TAU_MAX + 1) {
-                var sum = 0f
-                var j = start
-                val end = start + w
-                while (j < end) {
-                    val diff = x[j] - x[j + tau]
-                    sum += diff * diff
-                    j++
+            var m = 1
+            while (m < w + len) m = m shl 1
+            val b = bufs.getOrPut(m) { Array(4) { DoubleArray(m) } }
+            val ar = b[0]
+            val ai = b[1]
+            val br = b[2]
+            val bi = b[3]
+            ar.fill(0.0); ai.fill(0.0); br.fill(0.0); bi.fill(0.0)
+            for (j in 0 until w) ar[j] = x[start + j].toDouble()
+            for (j in 0 until len) br[j] = x[start + j].toDouble()
+            Fft.fft(ar, ai, false)
+            Fft.fft(br, bi, false)
+            // conj(A) · B → cross-correlation r(τ) = Σ a[j] x[j+τ]
+            for (k in 0 until m) {
+                val re = ar[k] * br[k] + ai[k] * bi[k]
+                val im = ar[k] * bi[k] - ai[k] * br[k]
+                ar[k] = re
+                ai[k] = im
+            }
+            Fft.fft(ar, ai, true)
+            // Energies: the first window's, and the sliding one's (running sum of squares).
+            var e0 = 0.0
+            for (j in 0 until w) e0 += x[start + j].toDouble() * x[start + j]
+            var et = e0
+            for (tau in 0..TAU_MAX + 1) {
+                if (tau > 0) {
+                    val out = x[start + tau - 1].toDouble()
+                    val inn = x[start + tau - 1 + w].toDouble()
+                    et += inn * inn - out * out
                 }
-                raw[tau] = sum
+                raw[tau] = (e0 + et - 2 * ar[tau]).coerceAtLeast(0.0)
             }
             // Cumulative mean normalized difference.
-            val d = FloatArray(TAU_MAX + 2)
-            d[0] = 1f
-            var running = 0f
+            d[0] = 1.0
+            var running = 0.0
             for (tau in 1..TAU_MAX + 1) {
                 running += raw[tau]
-                d[tau] = if (running > 0f) raw[tau] * tau / running else 1f
+                d[tau] = if (running > 0) raw[tau] * tau / running else 1.0
             }
             var tau = -1
             var t = TAU_MIN
             while (t <= TAU_MAX) {
-                if (d[t] < 0.12f) {
+                if (d[t] < 0.12) {
                     while (t + 1 <= TAU_MAX && d[t + 1] < d[t]) t++
                     tau = t
                     break
@@ -218,8 +247,30 @@ class PitchTracker {
             val s1 = raw[tau]
             val s2 = raw[tau + 1]
             val den = s0 + s2 - 2 * s1
-            val shift = if (den > 0f) (0.5f * (s0 - s2) / den).coerceIn(-1f, 1f) else 0f
-            return SR / (tau + shift)
+            val shift = if (den > 0) (0.5 * (s0 - s2) / den).coerceIn(-1.0, 1.0) else 0.0
+            return (SR / (tau + shift)).toFloat()
+        }
+    }
+
+    companion object {
+        /** Samples kept: enough for the longest window plus the lowest note's period. */
+        const val N = 8192
+        private const val SHORT_W = 2048
+        private const val LONG_W = 4096
+        private const val FINE_W = 6144
+        private const val TAU_MIN = SR / 1500
+        private const val TAU_MAX = SR / 30
+        private const val SILENCE = 0.006
+        private const val ATTACK_WIN = 1024
+        private const val ATTACK_MS = 220L
+        private const val FADED = 0.12
+        private const val HOLD_MS = 1200L
+        private val NAMES = arrayOf("C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B")
+
+        private fun rms(x: FloatArray, from: Int, n: Int): Double {
+            var e = 0.0
+            for (i in from until from + n) e += x[i] * x[i]
+            return sqrt(e / n)
         }
     }
 }

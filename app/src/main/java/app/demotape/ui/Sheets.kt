@@ -684,7 +684,26 @@ fun TunerSheet(
         animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 300f),
         label = "needle",
     )
-    val inTune = reading != null && kotlin.math.abs(cents) < 3f
+    // In tune "locks" once it's stayed within 2 cents for about a third of a second (with a light
+    // tick you can feel), and lets go past 4 cents, so it doesn't flicker on the edge.
+    val since = remember { longArrayOf(0L) }
+    var inTune by remember { mutableStateOf(false) }
+    val c = kotlin.math.abs(cents)
+    val now = android.os.SystemClock.uptimeMillis()
+    when {
+        reading == null || c > 4f -> {
+            since[0] = 0L
+            if (inTune) inTune = false
+        }
+        c < 2f -> {
+            if (since[0] == 0L) since[0] = now
+            if (!inTune && now - since[0] >= 330) inTune = true
+        }
+    }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    LaunchedEffect(inTune) {
+        if (inTune) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+    }
     val accent = when {
         reading == null -> Faint
         inTune -> Good
@@ -736,10 +755,10 @@ fun TunerSheet(
                     if (c == 0) 2.5.dp.toPx() else 1.dp.toPx(),
                 )
             }
-            // in-tune zone
+            // in-tune zone (brighter once locked)
             val zone = 3f / 50f * (w / 2 - 12.dp.toPx())
             drawRect(
-                Good.copy(alpha = 0.18f),
+                Good.copy(alpha = if (inTune) 0.45f else 0.18f),
                 androidx.compose.ui.geometry.Offset(mid - zone, baseY - 24.dp.toPx()),
                 androidx.compose.ui.geometry.Size(zone * 2, 28.dp.toPx()),
             )

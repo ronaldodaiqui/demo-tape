@@ -36,18 +36,18 @@ class TunerTest {
         return out
     }
 
-    /** Feeds the sound in 20 ms pieces, reading every 40 ms like the app; returns readings after [from] s. */
+    /** Feeds the sound in 5 ms pieces, reading every 25 ms like the app; returns readings after [from] s. */
     private fun run(pcm: ShortArray, from: Double): List<TunerReading?> {
         val t = PitchTracker()
-        val hop = SR / 50
+        val hop = SR / 200
         val out = ArrayList<TunerReading?>()
         var i = 0
         var ms = 0L
         while (i + hop <= pcm.size) {
             t.push(pcm.copyOfRange(i, i + hop), hop)
             i += hop
-            ms += 20
-            if (ms % 40 == 0L) {
+            ms += 5
+            if (ms % 25 == 0L) {
                 val r = t.update(ms)
                 if (ms / 1000.0 >= from) out += r
             }
@@ -74,6 +74,9 @@ class TunerTest {
     @Test fun b() = check(246.94, "B", 3, 0f)
     @Test fun highE() = check(329.63, "E", 4, 0f)
     @Test fun a440() = check(440.0, "A", 4, 0f)
+
+    @Test fun bassLowE() = check(41.20, "E", 1, 0f)
+    @Test fun bassLowB() = check(30.87, "B", 0, 0f)
 
     @Test fun slightlySharpA() = check(110.0 * 2.0.pow(8.0 / 1200), "A", 2, 8f)
     @Test fun slightlyFlatLowE() = check(82.41 * 2.0.pow(-12.0 / 1200), "E", 2, -12f)
